@@ -341,6 +341,12 @@ pre {
 #answer:focus-visible {
   outline: none;
 }
+#mode-note {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
 #error {
   margin-top: 12px;
   color: var(--error);

@@ -1,5 +1,33 @@
-import { CAPACITY, HEADER_BYTES, submit } from './input-mailbox.js';
-export function createRuntime(onEvent) {
+import {
+  CAPACITY,
+  HEADER_BYTES,
+  invalidLine,
+  submit,
+} from './input-mailbox.js';
+import { createPromptRuntime } from './prompt-runtime.js';
+
+// How Python waits for input() (#56). Isolated pages use the shared mailbox.
+// Without isolation, JSPI lets the worker suspend Python instead. Without
+// either, Python runs on the page and asks with a dialog, as wasm.ch does.
+export function runtimeMode(scope = globalThis) {
+  if (
+    scope.crossOriginIsolated &&
+    typeof scope.SharedArrayBuffer === 'function'
+  )
+    return 'isolated';
+  if (
+    typeof scope.WebAssembly === 'object' &&
+    'Suspending' in scope.WebAssembly
+  )
+    return 'jspi';
+  return 'prompt';
+}
+const runtimeURL = () => new URL(__KLODE_RUNTIME_PATH__, location.origin).href;
+
+export function createRuntime(onEvent, mode = runtimeMode()) {
+  onEvent({ type: 'mode', mode });
+  if (mode === 'prompt') return createPromptRuntime(onEvent, runtimeURL());
+  const isolated = mode === 'isolated';
   let worker,
     buffer,
     generation = 0,
@@ -16,21 +44,10 @@ export function createRuntime(onEvent) {
     generation += 1;
     activeRun = null;
     pending = null;
-    if (
-      !globalThis.crossOriginIsolated ||
-      typeof SharedArrayBuffer === 'undefined'
-    ) {
-      emitState('failed');
-      onEvent({
-        type: 'error',
-        text: 'Python cannot start in this browser window. Open the editor using the provided secure link or contact your teacher.',
-      });
-      return;
-    }
     const currentGeneration = generation;
-    const outputBuffer = new SharedArrayBuffer(4);
-    const outputSignal = new Int32Array(outputBuffer);
-    buffer = new SharedArrayBuffer(HEADER_BYTES + CAPACITY);
+    const outputBuffer = isolated ? new SharedArrayBuffer(4) : null;
+    const outputSignal = outputBuffer && new Int32Array(outputBuffer);
+    buffer = isolated ? new SharedArrayBuffer(HEADER_BYTES + CAPACITY) : null;
     emitState('loading');
     try {
       worker = new Worker(new URL('./worker.js', import.meta.url), {
@@ -52,6 +69,13 @@ export function createRuntime(onEvent) {
           onEvent(data);
           requestAnimationFrame(() => {
             if (currentGeneration !== generation) return;
+            if (!outputSignal) {
+              worker.postMessage({
+                type: 'output-shown',
+                outputId: data.outputId,
+              });
+              return;
+            }
             Atomics.store(outputSignal, 0, data.outputId);
             Atomics.notify(outputSignal, 0);
           });
@@ -85,7 +109,7 @@ export function createRuntime(onEvent) {
         type: 'initialise',
         mailbox: buffer,
         outputSignal: outputBuffer,
-        runtimeURL: new URL(__KLODE_RUNTIME_PATH__, location.origin).href,
+        runtimeURL: runtimeURL(),
       });
     } catch (error) {
       emitState('failed');
@@ -110,7 +134,15 @@ export function createRuntime(onEvent) {
         identity.requestId !== pending.requestId
       )
         return { ok: false, error: 'Obsolete input request.' };
-      const result = submit(buffer, identity.runId, identity.requestId, line);
+      let result;
+      if (buffer)
+        result = submit(buffer, identity.runId, identity.requestId, line);
+      else {
+        const error = invalidLine(line);
+        result = error ? { ok: false, error } : { ok: true };
+        if (result.ok)
+          worker.postMessage({ type: 'answer', ...identity, line });
+      }
       if (result.ok) {
         pending = null;
         emitState('running');

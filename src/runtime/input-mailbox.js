@@ -13,6 +13,13 @@ export function views(buffer) {
     bytes: new Uint8Array(buffer, HEADER_BYTES),
   };
 }
+// The same limits apply to every input channel, with or without this mailbox.
+export function invalidLine(line) {
+  if (/[\r\n]/u.test(line)) return 'Enter a single line.';
+  if (new TextEncoder().encode(line).length > CAPACITY)
+    return `Input exceeds ${CAPACITY} UTF-8 bytes; nothing was submitted.`;
+  return null;
+}
 export function submit(buffer, runId, requestId, line) {
   const { control, bytes } = views(buffer);
   if (
@@ -21,13 +28,9 @@ export function submit(buffer, runId, requestId, line) {
     Atomics.load(control, STATE) !== WAITING
   )
     return { ok: false, error: 'Obsolete input request.' };
-  if (/[\r\n]/u.test(line)) return { ok: false, error: 'Enter a single line.' };
+  const invalid = invalidLine(line);
+  if (invalid) return { ok: false, error: invalid };
   const encoded = new TextEncoder().encode(line);
-  if (encoded.length > CAPACITY)
-    return {
-      ok: false,
-      error: `Input exceeds ${CAPACITY} UTF-8 bytes; nothing was submitted.`,
-    };
   bytes.set(encoded);
   Atomics.store(control, LENGTH, encoded.length);
   Atomics.store(control, STATE, ANSWER);

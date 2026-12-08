@@ -1,7 +1,5 @@
 import { runtimePath, runtimeHashes } from '../../runtime-config.js';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
 import { withBrowser } from '../support/browser-test.mjs';
 import { waitForEditorTheme } from '../support/editor-appearance.mjs';
 const passed = [];
@@ -47,6 +45,8 @@ await withBrowser(async ({ browser, origin }) => {
   assert.equal(await page.locator('body').textContent().then((text) => /ans\.app|Runs in your browser|Python 3\.14|stays in this tab/.test(text)), false);
   assert.equal(await page.getByRole('link', { name: 'Klode on GitHub' }).getAttribute('href'), 'https://github.com/hanze-hbo-ict/klode');
   assert.equal(await page.evaluate(() => crossOriginIsolated), true);
+  assert.equal(await page.evaluate(() => document.body.dataset.runtimeMode), 'isolated');
+  assert.equal(await page.locator('#mode-note').isVisible(), false);
   await edit('print(2 + 3)'); await page.getByRole('button', { name: 'Run code', exact: true }).focus();
   await page.keyboard.press('Space'); await state('ready');
   assert.equal(await page.locator('#output').textContent(), '5\n'); passed.push('run/edit');
@@ -231,15 +231,5 @@ await withBrowser(async ({ browser, origin }) => {
   await retryPage.waitForFunction(() => document.querySelector('#output').textContent === 'retry preserved source\n');
   assert.equal(await retryPage.getByRole('button', { name: 'Run code', exact: true }).isEnabled(), true);
   await retryContext.close(); passed.push('failed worker offers Retry, recovers runtime and preserves edited source');
-  const html = (await readFile('dist/index.html', 'utf8')).replaceAll('src="/assets/', `src="${origin}/assets/`).replaceAll('href="/assets/', `href="${origin}/assets/`);
-  const negative = createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.end(html); });
-  try {
-    await new Promise((resolve, reject) => { negative.once('error', reject); negative.listen(0, '127.0.0.1', resolve); });
-    const negativePage = await browser.newPage(); await negativePage.goto(`http://127.0.0.1:${negative.address().port}`);
-    await negativePage.waitForFunction(() => document.querySelector('#status').dataset.state === 'failed');
-    assert.match(await negativePage.locator('#error').textContent(), /provided secure link/); assert.equal(await negativePage.getByRole('button', { name: 'Retry', exact: true }).isEnabled(), true); passed.push('missing isolation capability failure');
-    console.log(JSON.stringify({ result: 'pass', browser: browser.version(), cases: passed, requests: [...new Set(requests)] }, null, 2));
-  } finally {
-    if (negative?.listening) await new Promise((resolve) => negative.close(resolve));
-  }
+  console.log(JSON.stringify({ result: 'pass', browser: browser.version(), cases: passed, requests: [...new Set(requests)] }, null, 2));
 });
