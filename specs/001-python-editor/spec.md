@@ -191,17 +191,19 @@ Agreed error handling:
 - **FR-018**: Keep the editor usable, including `input()`, when the window is not
   cross-origin isolated (#56). Choose the runtime when Python starts:
   1. Isolated window: the shared-memory worker of FR-003, unchanged.
-  2. No isolation, WebAssembly JSPI available: the worker suspends Python while
-     it waits for input or for the page to show output. Console input, live
-     output and Stop behave as in 1.
+  2. No isolation, working WebAssembly JSPI (checked when Python starts): the
+     worker suspends Python while it waits for input or for the page to show
+     output. Console input, live output and Stop behave as in 1.
   3. Neither: compatibility mode. Python runs on the page, as on wasm.ch.
      `input()` opens a browser dialog that shows the latest output ending with
-     the prompt; the answer is echoed in the transcript and Cancel stops the
-     program without an error. The console updates when the program asks for
-     input or finishes. After 5 seconds of running, and every 5 seconds after
-     declining, a dialog offers to stop the program. A console note explains
-     the mode. This supersedes FR-003 console input and FR-013 Stop for this
-     mode only.
+     the prompt; the answer is echoed in the transcript. Cancel stops the
+     program without an error, also when the program catches the end of input.
+     The console updates when the program finishes. After 5 seconds of
+     running, and every 5 seconds after declining, a dialog offers to stop the
+     program. If the window blocks dialogs, `input()` stops the program with a
+     visible explanation, and a program still running after 5 seconds is
+     stopped with one. A console note explains the mode. This supersedes FR-003
+     console input and FR-013 Stop for this mode only.
 
 ### Actual-environment test prerequisites
 
@@ -365,7 +367,8 @@ the shell is unproven, and it would add a third fallback.
 Verify locally without COOP/COEP, both with JSPI and with `WebAssembly.Suspending`
 removed: the name transcript of the feedback-round acceptance, ordered empty and
 Unicode answers, Stop (or the stop question) during an endless loop and an output
-flood, rerun with preserved source, and Python errors. Isolated windows keep all
+flood, Cancel in a loop that catches the end of input, blocked dialogs, fallback
+when JSPI fails in the worker, rerun with preserved source, and Python errors. Isolated windows keep all
 earlier acceptance. Local results are not evidence for the actual environment.
 
 ## Native bracket defaults acceptance — 2026-10-27 (#43)

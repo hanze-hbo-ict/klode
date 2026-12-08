@@ -24,15 +24,18 @@ await new Promise((resolve, reject) => { server.once('error', reject); server.li
 const origin = `http://127.0.0.1:${server.address().port}`;
 const passed = [];
 
-async function open(browser, { jspi }) {
+async function open(browser, { jspi, prepare }) {
   const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
   if (!jspi) await context.addInitScript(() => { delete WebAssembly.Suspending; });
+  await prepare?.(context);
   const page = await context.newPage();
   const errors = [], dialogs = [], replies = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   page.on('dialog', async (dialog) => {
     dialogs.push({ type: dialog.type(), message: dialog.message() });
     const reply = replies.shift();
+    // Answer like a person: the app treats an instant reply as a blocked dialog.
+    await new Promise((resolve) => setTimeout(resolve, 100));
     assert.notEqual(reply, undefined, `Unexpected ${dialog.type()} dialog: ${dialog.message()}`);
     if (reply === null) await dialog.dismiss(); else await dialog.accept(reply);
   });
@@ -68,7 +71,7 @@ await withBrowser(async ({ browser }) => {
     await run('print("Prompt", end="")\nx=input()\nprint(len(x))'); await state('waiting-for-input');
     await answer('🙂'.repeat(16385)); assert.match(await error(), /65536/); assert.equal(await output(), 'Prompt');
     await answer('ok'); await state('ready'); assert.equal(await output(), 'Promptok\n2\n');
-    passed.push('jspi: console input, ordered empty/Unicode answers, oversize retry');
+    passed.push('jspi: console input, ordered empty/Unicode answers, oversize retry'); console.error("ok:", passed.at(-1));
     for (const code of ['input("Wait: ")', 'while True:\n    pass', 'while True:\n    print("x")']) {
       await run(code); await state(code.startsWith('input') ? 'waiting-for-input' : 'running');
       if (code.includes('print')) await page.waitForTimeout(500);
@@ -76,11 +79,11 @@ await withBrowser(async ({ browser }) => {
       assert.equal(await source(), code);
       await run('print(5)'); await state('ready'); assert.equal(await output(), '5\n');
     }
-    passed.push('jspi: Stop during input wait, loop and output flood; rerun preserves source');
+    passed.push('jspi: Stop during input wait, loop and output flood; rerun preserves source'); console.error("ok:", passed.at(-1));
     await run('for i in range(10000):\n    print(i)'); await state('ready');
     assert.equal(await output(), Array.from({ length: 10000 }, (_, i) => `${i}\n`).join(''));
     await run('1 / 0'); await state('ready'); assert.match(await error(), /ZeroDivisionError/);
-    passed.push('jspi: lossless output and Python errors');
+    passed.push('jspi: lossless output and Python errors'); console.error("ok:", passed.at(-1));
     assert.deepEqual(errors, []); assert.deepEqual(dialogs, []);
     await context.close();
   }
@@ -98,11 +101,15 @@ await withBrowser(async ({ browser }) => {
     await run('print("Two questions")\nfirst=input("First: ")\nsecond=input("Second: ")\nprint(repr(first), repr(second))'); await state('ready');
     assert.equal(await output(), "Two questions\nFirst: \nSecond: 你好 🙂 café\n'' '你好 🙂 café'\n");
     assert.equal(dialogs.at(-1).message, 'Two questions\nFirst: \nSecond: ');
-    passed.push('prompt: input() through a dialog showing recent output, echoed in the transcript');
+    passed.push('prompt: input() through a dialog showing recent output, echoed in the transcript'); console.error("ok:", passed.at(-1));
     replies.push(null);
     await run('x = input("Cancel me: ")\nprint("not reached")'); await state('ready');
-    assert.equal(await output(), 'Cancel me: '); assert.equal(await page.locator('#error').isVisible(), false);
-    passed.push('prompt: Cancel stops the program without an error');
+    assert.equal(await output(), 'Cancel me: '); assert.equal(await page.locator('#error').isVisible(), false, await error());
+    replies.push(null);
+    await run('while True:\n    try:\n        x = int(input("Getal: "))\n        break\n    except:\n        print("Ongeldig")\nprint("not reached")'); await state('ready');
+    assert.equal(await output(), 'Getal: '); assert.equal(await page.locator('#error').isVisible(), false);
+    assert.equal(dialogs.filter((d) => d.message.endsWith('Getal: ')).length, 1, 'no new dialog after Cancel');
+    passed.push('prompt: Cancel stops the program without an error, also when it catches the end of input'); console.error("ok:", passed.at(-1));
     for (const code of ['while True:\n    pass', 'while True:\n    print("x")']) {
       replies.push(null, ''); // decline the first stop question, accept the second
       const started = Date.now();
@@ -113,12 +120,47 @@ await withBrowser(async ({ browser }) => {
       assert.equal(await source(), code);
       await run('print(5)'); await state('ready'); assert.equal(await output(), '5\n');
     }
-    passed.push('prompt: endless loop and output flood offer Stop; rerun preserves source');
+    replies.push('');
+    await run('while True:\n    try:\n        sum(range(1000))\n    except:\n        pass'); await state('ready');
+    assert.equal(await page.locator('#error').isVisible(), false);
+    passed.push('prompt: endless loop and output flood offer Stop, also when the loop catches the interrupt; rerun preserves source'); console.error("ok:", passed.at(-1));
     await run('1 / 0'); await state('ready'); assert.match(await error(), /ZeroDivisionError/);
     await run('import sys\nprint("out", end="")\nprint("err", end="", file=sys.stderr)'); await state('ready');
     assert.equal(await output(), 'outerr');
-    passed.push('prompt: Python errors and flushed unterminated output');
+    passed.push('prompt: Python errors and flushed unterminated output'); console.error("ok:", passed.at(-1));
     assert.deepEqual(errors, []); assert.deepEqual(replies, []);
+    await context.close();
+  }
+  // Windows that block dialogs (Electron does not implement prompt()).
+  {
+    const { context, errors, dialogs, state, run, output, error } = await open(browser, {
+      jspi: false,
+      prepare: (context) => context.addInitScript(() => { window.prompt = () => null; window.confirm = () => false; }),
+    });
+    await run('print("before")\nname = input("Name: ")\nprint("not reached")'); await state('ready');
+    assert.equal(await output(), 'before\nName: '); assert.match(await error(), /blocks dialogs/);
+    const started = Date.now();
+    await run('while True:\n    pass'); await state('ready');
+    assert.ok(Date.now() - started < 9000); assert.match(await error(), /stopped after running for 5 seconds/);
+    await run('print(5)'); await state('ready'); assert.equal(await output(), '5\n');
+    assert.deepEqual(errors, []); assert.deepEqual(dialogs, []);
+    passed.push('blocked dialogs: input() and the stop question fail visibly; endless loops still end'); console.error("ok:", passed.at(-1));
+    await context.close();
+  }
+  // WebAssembly.Suspending on the page but not in the worker: fall back after start.
+  {
+    const { context, page, errors, state, run, output } = await open(browser, {
+      jspi: true,
+      prepare: (context) => context.route('**/assets/worker-*.js', async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, body: `delete WebAssembly.Suspending;\n${await response.text()}` });
+      }),
+    });
+    assert.equal(await page.evaluate(() => document.body.dataset.runtimeMode), 'prompt');
+    assert.equal(await page.locator('#mode-note').isVisible(), true);
+    await run('print(2 + 3)'); await state('ready'); assert.equal(await output(), '5\n');
+    assert.deepEqual(errors, []);
+    passed.push('jspi unavailable in the worker: falls back to compatibility mode'); console.error("ok:", passed.at(-1));
     await context.close();
   }
   console.log(JSON.stringify({ result: 'pass', browser: browser.version(), cases: passed }, null, 2));

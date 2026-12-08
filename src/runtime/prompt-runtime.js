@@ -2,17 +2,46 @@
 // isolation nor JSPI, so a worker cannot pause Python for input. Python runs on
 // the page itself, as on wasm.ch: input() asks with prompt(), and a program that
 // keeps running is offered a stop with confirm(). The page cannot update while
-// Python runs, so the console shows output when the program asks or finishes.
+// Python runs, so the console shows the output when the program finishes.
 export const STOP_QUESTION_MS = 5000;
 const CONTEXT_CHARS = 1000;
 const SIGINT = 2;
+// Repeat the interrupt for programs that catch it, but leave Pyodide time to
+// report the one that ends the program.
+const REPEAT_INTERRUPT_MS = 200;
+// A dialog that returns faster than a person can answer was never shown: the
+// window blocks dialogs (Electron, for one, does not implement prompt()).
+const UNSHOWN_DIALOG_MS = 50;
+const BLOCKED_INPUT =
+  'This browser window blocks dialogs, so input() cannot ask for an answer here. ' +
+  'Programs without input() still run.';
+const BLOCKED_STOP =
+  'The program was stopped after running for 5 seconds: this browser window ' +
+  'blocks the dialog that asks whether to stop it.';
+// A stop interrupts Python until the program ends, also when it catches the
+// first KeyboardInterrupt or EOFError. Only those stop errors are hidden.
+const STOP_ERROR = /(KeyboardInterrupt|EOFError)[^\n]*\s*$/u;
+
+// Calls a dialog and reports whether a person could have answered it.
+function timed(dialog) {
+  const started = performance.now();
+  let answer;
+  try {
+    answer = dialog();
+  } catch {
+    return { answer: null, shown: false };
+  }
+  return { answer, shown: performance.now() - started >= UNSHOWN_DIALOG_MS };
+}
 
 export function createPromptRuntime(onEvent, runtimeURL, dialogs = globalThis) {
   let python,
     state,
     loading = null,
     transcript = '',
-    stopRequested = false,
+    stopping = false,
+    interruptedAt = -Infinity,
+    stopNotice = '',
     deadline = Infinity,
     startedAt = 0,
     nextRun = 0;
@@ -30,12 +59,19 @@ export function createPromptRuntime(onEvent, runtimeURL, dialogs = globalThis) {
       transcript.length < CONTEXT_CHARS ? 0 : transcript.indexOf('\n') + 1;
     return transcript.slice(start) || 'Input:';
   }
+  function stop(notice = '') {
+    stopping = true;
+    stopNotice = notice;
+    deadline = Infinity;
+  }
   function ask() {
-    const answer = dialogs.prompt(context(), '');
+    // After a stop, Python sees end of input without another dialog.
+    if (stopping) return null;
+    const { answer, shown } = timed(() => dialogs.prompt(context(), ''));
     deadline = performance.now() + STOP_QUESTION_MS;
-    if (answer === null) {
-      // Cancel stops the program: Python sees end of input.
-      stopRequested = true;
+    if (typeof answer !== 'string') {
+      // Cancel stops the program; a blocked dialog stops it with a notice.
+      stop(shown ? '' : BLOCKED_INPUT);
       return null;
     }
     show(answer + '\n');
@@ -43,22 +79,26 @@ export function createPromptRuntime(onEvent, runtimeURL, dialogs = globalThis) {
   }
   // Pyodide reads element 0 of the interrupt buffer between bytecodes, so this
   // getter runs during long computations without slowing them down.
+  function interrupt() {
+    const now = performance.now();
+    if (now - interruptedAt < REPEAT_INTERRUPT_MS) return 0;
+    interruptedAt = now;
+    return SIGINT;
+  }
   function checkStop() {
+    if (stopping) return interrupt();
     if (performance.now() < deadline) return 0;
     const seconds = Math.round((performance.now() - startedAt) / 1000);
-    if (
+    const { answer, shown } = timed(() =>
       dialogs.confirm(
         `Your program has been running for ${seconds} seconds. ` +
-          'The console updates when it asks for input or finishes.\n\n' +
-          'Stop the program?',
-      )
-    ) {
-      stopRequested = true;
-      deadline = Infinity;
-      return SIGINT;
-    }
-    deadline = performance.now() + STOP_QUESTION_MS;
-    return 0;
+          'The console updates when it finishes.\n\nStop the program?',
+      ),
+    );
+    if (!shown) stop(BLOCKED_STOP);
+    else if (answer) stop();
+    else deadline = performance.now() + STOP_QUESTION_MS;
+    return stopping ? interrupt() : 0;
   }
   function output() {
     const decoder = new TextDecoder();
@@ -93,7 +133,9 @@ export function createPromptRuntime(onEvent, runtimeURL, dialogs = globalThis) {
   function execute(run, source) {
     if (run !== nextRun || state !== 'running') return;
     transcript = '';
-    stopRequested = false;
+    stopping = false;
+    interruptedAt = -Infinity;
+    stopNotice = '';
     startedAt = performance.now();
     deadline = startedAt + STOP_QUESTION_MS;
     const globals = python.toPy({ __name__: '__main__' });
@@ -104,7 +146,11 @@ export function createPromptRuntime(onEvent, runtimeURL, dialogs = globalThis) {
     } catch (error) {
       failure = error;
     } finally {
+      const stopped = stopping;
+      stopping = false;
       deadline = Infinity;
+      if (stopped && failure && STOP_ERROR.test(String(failure)))
+        failure = null;
       try {
         // Python may buffer writes without a newline. Flush them at the end.
         python.runPython(
@@ -116,8 +162,10 @@ export function createPromptRuntime(onEvent, runtimeURL, dialogs = globalThis) {
       globals.destroy();
     }
     emitState('ready');
-    if (failure && !stopRequested)
-      onEvent({ type: 'error', text: String(failure) });
+    const text = [failure ? String(failure) : '', stopNotice]
+      .filter(Boolean)
+      .join('\n\n');
+    if (text) onEvent({ type: 'error', text });
   }
   return {
     async initialise() {

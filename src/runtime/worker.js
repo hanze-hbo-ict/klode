@@ -143,8 +143,13 @@ onmessage = async ({ data }) => {
   try {
     if (data.type === 'initialise') {
       mailbox = data.mailbox;
-      if (!mailbox && !('Suspending' in WebAssembly))
-        throw new Error('This browser cannot pause Python for input');
+      if (!mailbox && !('Suspending' in WebAssembly)) {
+        send('failed', {
+          error: 'This browser cannot pause Python for input',
+          unsupported: true,
+        });
+        return;
+      }
       outputSignal = data.outputSignal
         ? new Int32Array(data.outputSignal)
         : null;
@@ -160,7 +165,18 @@ onmessage = async ({ data }) => {
       python.setStdout(output('stdout'));
       python.setStderr(output('stderr'));
       if (mailbox) python.setStdin({ stdin: readLine, isatty: false });
-      else python.runPython(JSPI_STREAMS);
+      else {
+        python.runPython(JSPI_STREAMS);
+        try {
+          // WebAssembly.Suspending alone does not prove stack switching works.
+          await python.runPythonAsync(
+            'from pyodide.ffi import run_sync\nimport js\nrun_sync(js.Promise.resolve(None))',
+          );
+        } catch (error) {
+          send('failed', { error: String(error), unsupported: true });
+          return;
+        }
+      }
       send('ready', {
         isolated: self.crossOriginIsolated,
         version: python.version,

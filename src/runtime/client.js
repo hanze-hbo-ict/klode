@@ -25,8 +25,28 @@ export function runtimeMode(scope = globalThis) {
 const runtimeURL = () => new URL(__KLODE_RUNTIME_PATH__, location.origin).href;
 
 export function createRuntime(onEvent, mode = runtimeMode()) {
-  onEvent({ type: 'mode', mode });
-  if (mode === 'prompt') return createPromptRuntime(onEvent, runtimeURL());
+  let current;
+  function use(next) {
+    onEvent({ type: 'mode', mode: next });
+    current =
+      next === 'prompt'
+        ? createPromptRuntime(onEvent, runtimeURL())
+        : createWorkerRuntime(onEvent, next, () => {
+            // JSPI is announced but does not work: fall back once more.
+            use('prompt');
+            current.initialise();
+          });
+  }
+  use(mode);
+  return {
+    initialise: () => current.initialise(),
+    run: (source) => current.run(source),
+    answer: (identity, line) => current.answer(identity, line),
+    stop: () => current.stop(),
+  };
+}
+
+function createWorkerRuntime(onEvent, mode, onUnsupported) {
   const isolated = mode === 'isolated';
   let worker,
     buffer,
@@ -60,6 +80,12 @@ export function createRuntime(onEvent, mode = runtimeMode()) {
           return;
         }
         if (data.type === 'failed' && state === 'loading') {
+          if (data.unsupported) {
+            worker.terminate();
+            generation += 1;
+            onUnsupported();
+            return;
+          }
           emitState('failed');
           onEvent({ type: 'error', text: data.error });
           return;
