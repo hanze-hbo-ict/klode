@@ -2,7 +2,7 @@
 
 **Feature Branch**: `001-python-editor`
 **Created**: 2026-10-21
-**Updated**: 2026-10-26
+**Updated**: 2026-12-08
 **Status**: Approved scope revised by feedback round 1 (#19–#24); public deployment
 includes the revised implementation merged in PR #25. Actual school acceptance
 remains pending. Cleanup #28 retires the separate spike application without
@@ -131,7 +131,8 @@ Agreed error handling:
   Input visually blends into the transcript with its native caret: no field box,
   border, underline or separate Enter/Send button. Submit with Enter; retain a
   labelled native input and visible console-level focus. This is stdin for a
-  running script, not a standalone command REPL.
+  running script, not a standalone command REPL. Browsers without cross-origin
+  isolation use the runtime fallbacks of FR-018.
 - **FR-004**: Provide a responsive editor and input/output interface.
 - **FR-005**: Follow system theme and allow manual light/dark selection.
 - **FR-006**: Provide no AI assistance.
@@ -165,6 +166,7 @@ Agreed error handling:
   Run code. Cancel stale timers on state changes and new runs; never delay a Stop
   click or add an automatic execution timeout. No idle Stop/reset control. Preserve
   current source and responsive reachability at short/narrow sizes.
+  Compatibility mode (FR-018) replaces Stop with a stop question.
 - **FR-014**: Give editor and console clear, rounded, padded keyboard focus in both
   themes, without clipping at the gutter or obscuring text/selection. Actual selected text
   must remain visibly distinct from the current-line locator in both themes,
@@ -185,6 +187,23 @@ Agreed error handling:
 - **FR-017**: Provide a public README leading with the live URL and actual features,
   short local quickstart and limits. CONTRIBUTING links the established human/agent
   workflow and governance; do not claim unimplemented feedback is already live.
+
+- **FR-018**: Keep the editor usable, including `input()`, when the window is not
+  cross-origin isolated (#56). Choose the runtime when Python starts:
+  1. Isolated window: the shared-memory worker of FR-003, unchanged.
+  2. No isolation, working WebAssembly JSPI (checked when Python starts): the
+     worker suspends Python while it waits for input or for the page to show
+     output. Console input, live output and Stop behave as in 1.
+  3. Neither: compatibility mode. Python runs on the page, as on wasm.ch.
+     `input()` opens a browser dialog that shows the latest output ending with
+     the prompt; the answer is echoed in the transcript. Cancel stops the
+     program without an error, also when the program catches the end of input.
+     The console updates when the program finishes. After 5 seconds of
+     running, and every 5 seconds after declining, a dialog offers to stop the
+     program. If the window blocks dialogs, `input()` stops the program with a
+     visible explanation, and a program still running after 5 seconds is
+     stopped with one. A console note explains the mode. This supersedes FR-003
+     console input and FR-013 Stop for this mode only.
 
 ### Actual-environment test prerequisites
 
@@ -332,6 +351,25 @@ for current rationale and unresolved implementation choices.
 Apply the shared [version and configuration policy](../product.md#version-and-configuration-authorities--2026-10-27-49).
 This feature does not maintain an independent application or toolchain version.
 Dated evidence retains the versions and commit actually tested.
+
+## Runtime fallback decision — 2026-12-08 (#56)
+
+Klode does not start in the Schoolyear Azure virtual desktop because the window
+is not cross-origin isolated. Schoolyear has not returned the diagnostics report,
+so the product owner decided to build a failsafe from what is known (FR-018):
+wasm.ch works there with Python on the page and `input()` through `prompt()`, and
+Krash shows that same-origin WASM in a module worker works. The JSPI path needs
+Chromium 137 or later; the shell's Chromium version is unknown. The product owner
+recalls that `input()` worked on wasm.ch in the environment; this is not yet
+confirmed. Service-worker input was not chosen: whether service workers work in
+the shell is unproven, and it would add a third fallback.
+
+Verify locally without COOP/COEP, both with JSPI and with `WebAssembly.Suspending`
+removed: the name transcript of the feedback-round acceptance, ordered empty and
+Unicode answers, Stop (or the stop question) during an endless loop and an output
+flood, Cancel in a loop that catches the end of input, blocked dialogs, fallback
+when JSPI fails in the worker, rerun with preserved source, and Python errors. Isolated windows keep all
+earlier acceptance. Local results are not evidence for the actual environment.
 
 ## Native bracket defaults acceptance — 2026-10-27 (#43)
 

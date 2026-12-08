@@ -17,9 +17,13 @@ Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-Both window and module worker must report `crossOriginIsolated === true`.
-SharedArrayBuffer and worker Atomics.wait are essential: a missing capability
-produces a visible failure rather than a preloaded-input fallback. Vite dev AND
+With these headers, window and module worker report `crossOriginIsolated === true`
+and `input()` uses SharedArrayBuffer and worker Atomics.wait. Some environments
+lose isolation, such as the Schoolyear virtual desktop (#56). The editor then
+falls back: with WebAssembly JSPI the worker suspends Python instead, and without
+JSPI Python runs on the page in compatibility mode with `input()` in a dialog
+(spec FR-018). Serve the headers anyway; the isolated runtime gives the best
+behaviour. Vite dev AND
 preview send the same headers. HTTP localhost is a browser secure-context exception
 for local testing; this is not evidence for a production HTTPS origin.
 

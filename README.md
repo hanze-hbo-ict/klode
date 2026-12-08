@@ -46,7 +46,8 @@ npm run preview
 
 Builds package the pinned Python runtime from locked npm dependencies. Application
 and runtime assets are served from the same origin, without a runtime CDN.
-Hosting requires HTTPS and cross-origin isolation headers; see the
+Hosting requires HTTPS and should send cross-origin isolation headers; without
+them the editor falls back to other ways of running `input()`. See the
 [hosting guide](docs/hosting.md).
 
 ## Contribute

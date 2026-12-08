@@ -70,6 +70,10 @@ const runtime = createRuntime((event) => {
     execution.state(event.state);
     if (event.state !== 'waiting-for-input') input.clear();
   }
+  if (event.type === 'mode') {
+    document.body.dataset.runtimeMode = event.mode;
+    $('mode-note').hidden = event.mode !== 'prompt';
+  }
   if (event.type === 'input') input.request(event.identity);
   if (event.type === 'output') output.append(event.text);
   if (event.type === 'error') output.error(event.text);
