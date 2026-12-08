@@ -23,11 +23,18 @@ const server = createServer(async (req, res) => {
 await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
 const origin = `http://127.0.0.1:${server.address().port}`;
 const passed = [];
+// Fail instead of hanging if a page stays blocked.
+const watchdog = setTimeout(() => {
+  console.error('Fallback browser test timed out after:', passed.at(-1) ?? 'start');
+  process.exit(1);
+}, 300000);
+watchdog.unref();
 
 async function open(browser, { jspi, prepare }) {
   const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
   if (!jspi) await context.addInitScript(() => { delete WebAssembly.Suspending; });
   await prepare?.(context);
+  context.setDefaultTimeout(60000);
   const page = await context.newPage();
   const errors = [], dialogs = [], replies = [];
   page.on('pageerror', (error) => errors.push(String(error)));
@@ -36,8 +43,9 @@ async function open(browser, { jspi, prepare }) {
     const reply = replies.shift();
     // Answer like a person: the app treats an instant reply as a blocked dialog.
     await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.notEqual(reply, undefined, `Unexpected ${dialog.type()} dialog: ${dialog.message()}`);
-    if (reply === null) await dialog.dismiss(); else await dialog.accept(reply);
+    // Never leave a dialog open: it would block the page. The test checks it.
+    if (reply === undefined) errors.push(`Unexpected ${dialog.type()} dialog: ${dialog.message()}`);
+    if (reply === null || reply === undefined) await dialog.dismiss(); else await dialog.accept(reply);
   });
   const state = (value) => page.waitForFunction((v) => document.querySelector('#status').dataset.state === v, value, { timeout: 30000 });
   async function source() {

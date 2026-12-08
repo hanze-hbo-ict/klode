@@ -22,6 +22,33 @@ const BLOCKED_STOP =
 // first KeyboardInterrupt or EOFError. Only those stop errors are hidden.
 const STOP_ERROR = /(KeyboardInterrupt|EOFError)[^\n]*\s*$/u;
 
+// Pyodide reads the interrupt buffer after a fixed number of checks, so in a
+// tight loop every interrupt can land inside the same try block and be caught.
+// The first interrupt of a stop therefore makes every line of main.py raise,
+// including lines in except blocks, until the run ends.
+const STOP_GUARD = `
+import signal, sys
+_klode_monitoring = sys.monitoring
+_KLODE_TOOL = 4
+def _klode_stop_line(code, line):
+    if code.co_filename != 'main.py':
+        return _klode_monitoring.DISABLE
+    raise KeyboardInterrupt
+def _klode_interrupt(signum, frame):
+    if _klode_monitoring.get_tool(_KLODE_TOOL) is None:
+        _klode_monitoring.use_tool_id(_KLODE_TOOL, 'klode-stop')
+        _klode_monitoring.register_callback(_KLODE_TOOL, _klode_monitoring.events.LINE, _klode_stop_line)
+        _klode_monitoring.set_events(_KLODE_TOOL, _klode_monitoring.events.LINE)
+    raise KeyboardInterrupt
+def _klode_end_stop():
+    if _klode_monitoring.get_tool(_KLODE_TOOL) is not None:
+        _klode_monitoring.set_events(_KLODE_TOOL, 0)
+        _klode_monitoring.register_callback(_KLODE_TOOL, _klode_monitoring.events.LINE, None)
+        _klode_monitoring.free_tool_id(_KLODE_TOOL)
+        _klode_monitoring.restart_events()
+signal.signal(signal.SIGINT, _klode_interrupt)
+`;
+
 // Calls a dialog and reports whether a person could have answered it.
 function timed(dialog) {
   const started = performance.now();
@@ -122,6 +149,7 @@ export function createPromptRuntime(onEvent, runtimeURL, dialogs = globalThis) {
     runtime.setStdout(output());
     runtime.setStderr(output());
     runtime.setStdin({ stdin: ask, isatty: false });
+    runtime.runPython(STOP_GUARD);
     runtime.setInterruptBuffer({
       get 0() {
         return checkStop();
@@ -152,6 +180,7 @@ export function createPromptRuntime(onEvent, runtimeURL, dialogs = globalThis) {
       if (stopped && failure && STOP_ERROR.test(String(failure)))
         failure = null;
       try {
+        python.runPython('_klode_end_stop()');
         // Python may buffer writes without a newline. Flush them at the end.
         python.runPython(
           "__import__('sys').stdout.flush(); __import__('sys').stderr.flush()",
